@@ -1,0 +1,169 @@
+rules_version = '2';
+// CIRVIA M1 rules: users, handles, friendships. DEFAULT DENY for everything else.
+// STATUS: written but NOT yet executed against the emulator (no emulator in the authoring sandbox).
+// Run `npm run test:rules` in firebase/rules-tests before trusting or deploying.
+service cloud.firestore {
+  match /databases/{db}/documents {
+    function signedIn() { return request.auth != null; }
+    function verified() { return signedIn() && request.auth.token.email_verified == true; }
+    function isSelf(uid) { return signedIn() && request.auth.uid == uid; }
+    function pairId(a, b) { return a < b ? a + '_' + b : b + '_' + a; }
+    function friendDoc(uid) {
+      return /databases/$(db)/documents/friendships/$(pairId(request.auth.uid, uid));
+    }
+    function isFriend(uid) {
+      return exists(friendDoc(uid)) && get(friendDoc(uid)).data.status == 'accepted';
+    }
+    function validHandle(h) { return h is string && h.matches('^[a-z0-9._]{3,24}$'); }
+
+    match /users/{uid} {
+      allow read: if isSelf(uid) || (verified() && isFriend(uid));
+      // Profile is created together with its handle reservation (client transaction/batch).
+      allow create: if isSelf(uid) && verified()
+        && request.resource.data.keys().hasOnly(['displayName','handle','bio','status','statusLine','hue','schemaVersion','createdAt'])
+        && request.resource.data.displayName is string
+        && request.resource.data.displayName.size() >= 1 && request.resource.data.displayName.size() <= 40
+        && validHandle(request.resource.data.handle)
+        && getAfter(/databases/$(db)/documents/handles/$(request.resource.data.handle)).data.uid == uid
+        && request.resource.data.createdAt == request.time;
+      // Handle and createdAt are immutable; everything else is bounded.
+      allow update: if isSelf(uid) && verified()
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['displayName','bio','status','statusLine','hue'])
+        && request.resource.data.displayName is string
+        && request.resource.data.displayName.size() >= 1 && request.resource.data.displayName.size() <= 40
+        && (!('bio' in request.resource.data) || request.resource.data.bio.size() <= 200)
+        && (!('statusLine' in request.resource.data) || request.resource.data.statusLine.size() <= 60)
+        && (!('status' in request.resource.data) || request.resource.data.status in ['free','busy','away']);
+      allow delete: if false;
+
+      match /shared/availability {
+        allow read: if verified() && (isSelf(uid) || isFriend(uid));
+        allow write: if isSelf(uid) && verified()
+          && request.resource.data.keys().hasOnly(['days','updatedAt'])
+          && request.resource.data.days is list && request.resource.data.days.size() == 7
+          && request.resource.data.days.join('').matches('^[01]{168}$')
+          && request.resource.data.updatedAt == request.time;
+      }
+
+      match /private/{doc} {
+        allow read, write: if isSelf(uid) && verified();
+      }
+    }
+
+    // Handle reservation: get by exact handle (no list = no user directory).
+    match /handles/{handle} {
+      allow get: if verified();
+      allow list: if false;
+      allow create: if verified() && validHandle(handle)
+        && request.resource.data.keys().hasOnly(['uid'])
+        && request.resource.data.uid == request.auth.uid
+        && getAfter(/databases/$(db)/documents/users/$(request.auth.uid)).data.handle == handle;
+      allow update: if false;
+      allow delete: if verified() && resource.data.uid == request.auth.uid;
+    }
+
+    match /friendships/{pid} {
+      allow read: if signedIn() && request.auth.uid in resource.data.users;
+      allow create: if verified()
+        && request.resource.data.keys().hasOnly(['users','requester','status','requesterName','requesterHandle','createdAt','schemaVersion'])
+        && request.resource.data.users is list
+        && request.resource.data.users.size() == 2
+        && request.resource.data.users[0] != request.resource.data.users[1]
+        && pid == pairId(request.resource.data.users[0], request.resource.data.users[1])
+        && request.resource.data.requester == request.auth.uid
+        && request.auth.uid in request.resource.data.users
+        && request.resource.data.status == 'pending'
+        && request.resource.data.requesterName == get(/databases/$(db)/documents/users/$(request.auth.uid)).data.displayName
+        && request.resource.data.requesterHandle == get(/databases/$(db)/documents/users/$(request.auth.uid)).data.handle
+        && request.resource.data.createdAt == request.time;
+      allow update: if verified()
+        && request.auth.uid in resource.data.users
+        && request.auth.uid != resource.data.requester
+        && resource.data.status == 'pending'
+        && request.resource.data.status == 'accepted'
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status','respondedAt'])
+        && request.resource.data.respondedAt == request.time;
+      allow delete: if signedIn() && request.auth.uid in resource.data.users;
+
+      match /messages/{mid} {
+        function f() { return get(/databases/$(db)/documents/friendships/$(pid)).data; }
+        allow read: if verified() && request.auth.uid in f().users && f().status == 'accepted';
+        allow create: if verified() && request.auth.uid in f().users && f().status == 'accepted'
+          && request.resource.data.keys().hasOnly(['from','text','createdAt'])
+          && request.resource.data.from == request.auth.uid
+          && request.resource.data.text is string
+          && request.resource.data.text.size() > 0 && request.resource.data.text.size() <= 2000
+          && request.resource.data.createdAt == request.time;
+      }
+    }
+
+    // A member slot is valid if empty, the caller, or an accepted friend.
+    function ok(m, i) { return i >= m.size() || m[i] == request.auth.uid || isFriend(m[i]); }
+    function invitees(m) {
+      return m is list && m.size() <= 10 && request.auth.uid in m && ok(m,0) && ok(m,1) && ok(m,2) && ok(m,3)
+        && ok(m,4) && ok(m,5) && ok(m,6) && ok(m,7) && ok(m,8) && ok(m,9);
+    }
+    function text(v, max) { return v is string && v.size() <= max; }
+    function myName() { return get(/databases/$(db)/documents/users/$(request.auth.uid)).data.displayName; }
+    function validPost(d) { return d.from == request.auth.uid && d.name == myName() && text(d.text, 1000) && d.text.size() > 0 && d.createdAt == request.time; }
+
+    match /meetups/{id} {
+      function valid(d) { return text(d.title, 80) && d.title.size() > 0 && text(d.details, 500) && text(d.place, 120) && d.at is timestamp; }
+      allow read: if verified() && request.auth.uid in resource.data.members;
+      allow create: if verified() && valid(request.resource.data) && invitees(request.resource.data.members)
+        && request.resource.data.keys().hasOnly(['host','title','details','place','at','members','names','rsvp','cancelled','createdAt'])
+        && request.resource.data.host == request.auth.uid && request.resource.data.at > request.time
+        && request.resource.data.rsvp == {} && request.resource.data.cancelled == false && request.resource.data.createdAt == request.time;
+      allow update: if verified() && request.auth.uid in resource.data.members && resource.data.cancelled == false && (
+        (request.auth.uid == resource.data.host && valid(request.resource.data)
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['title','details','place','at','members','cancelled'])
+          && resource.data.members.hasAll(request.resource.data.members) && request.auth.uid in request.resource.data.members
+          && (request.resource.data.at == resource.data.at || request.resource.data.at > request.time))
+        || (request.resource.data.diff(resource.data).affectedKeys().hasOnly(['rsvp'])
+          && request.resource.data.rsvp.diff(resource.data.rsvp).affectedKeys().hasOnly([request.auth.uid])
+          && request.resource.data.rsvp[request.auth.uid] in ['going','declined']));
+    }
+
+    match /circles/{id} {
+      allow read: if verified() && request.auth.uid in resource.data.members;
+      allow create: if verified() && request.resource.data.keys().hasOnly(['owner','name','about','members','names','createdAt'])
+        && request.resource.data.owner == request.auth.uid && request.resource.data.members == [request.auth.uid]
+        && text(request.resource.data.name, 40) && request.resource.data.name.size() > 0 && text(request.resource.data.about, 200);
+      allow update: if verified() && (
+        (request.auth.uid == resource.data.owner && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['members','names'])
+          && request.auth.uid in request.resource.data.members && request.resource.data.members.size() <= 10
+          && request.resource.data.members.toSet().difference(resource.data.members.toSet()).size() <= 1
+          && (request.resource.data.members.toSet().difference(resource.data.members.toSet()).size() == 0
+            || isFriend(request.resource.data.members[request.resource.data.members.size() - 1])))
+        || (request.auth.uid != resource.data.owner && request.auth.uid in resource.data.members
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['members'])
+          && request.resource.data.members == resource.data.members.removeAll([request.auth.uid])));
+
+      match /posts/{pid} {
+        function member() { return verified() && request.auth.uid in get(/databases/$(db)/documents/circles/$(id)).data.members; }
+        allow read: if member();
+        allow create: if member() && request.resource.data.keys().hasOnly(['from','name','text','createdAt']) && validPost(request.resource.data);
+      }
+    }
+
+    match /posts/{id} {
+      function sees(author) { return verified() && (author == request.auth.uid || isFriend(author)); }
+      allow read: if sees(resource.data.from);
+      allow create: if verified() && request.resource.data.keys().hasOnly(['from','name','text','createdAt','likes'])
+        && validPost(request.resource.data) && request.resource.data.likes == [];
+      allow update: if sees(resource.data.from)
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['likes'])
+        && request.resource.data.likes.toSet().difference(resource.data.likes.toSet()).hasOnly([request.auth.uid])
+        && resource.data.likes.toSet().difference(request.resource.data.likes.toSet()).hasOnly([request.auth.uid]);
+      allow delete: if verified() && resource.data.from == request.auth.uid;
+
+      match /comments/{cid} {
+        function author() { return get(/databases/$(db)/documents/posts/$(id)).data.from; }
+        allow read: if sees(author());
+        allow create: if sees(author()) && request.resource.data.keys().hasOnly(['from','name','text','createdAt']) && validPost(request.resource.data);
+      }
+    }
+
+    match /{document=**} { allow read, write: if false; }
+  }
+}

@@ -1,0 +1,7 @@
+You are continuing the CIRVIA project (Lead Engineer + architect + QA). I have attached CIRVIA-CONTINUATION-PACKAGE.zip.
+
+1. Unzip it. Read `CIRVIA-HANDOVER.md` fully, then `README.md`, `CIRVIA-CHANGELOG.md`, `docs/CIRVIA-Phase-2-implementation-plan.md`, `docs/CIRVIA-technical-audit.md`, `docs/README-HANDOFF-original.md`.
+2. Inspect the real files. Verify claimed work yourself: run `npm run test:domain`, `npm run typecheck:domain`, `npm run test:prototype`. Do not trust the handover blindly.
+3. First check whether this environment has network (can you `npm install` and reach Firebase emulators?). If yes: run `npm run test:rules` (never run before), fix rules/tests until green. If not, say so and only do work verifiable offline.
+4. Then continue with HANDOVER "Exact next steps": scaffold `apps/web` (Vite+React+strict TS), tokens.css from the prototype, repository interfaces + demo adapter, port pages with parity to `prototype/`, then M1 (auth, onboarding handle, profile, friend requests).
+Rules: one master project, no duplicates; preserve the design and every feature; never enable paid services (Firebase Blaze) without my explicit approval; never expose secrets; never claim anything works unless you tested it, and label simulated parts; keep replies short, answer first; update HANDOVER/CHANGELOG/README after each milestone; at ~20% context left stop and produce a new CIRVIA-CONTINUATION-PACKAGE.zip with these docs updated.
