@@ -6,7 +6,7 @@ import './styles.css';
 import { Circles, Feed, Meetups, Profiles, Today, when } from './social.tsx';
 import { FreeTime, You } from './features.tsx';
 import { auth, db } from './firebase.ts';
-import { pairId, validateHandle } from '../../../packages/domain/src/handle.ts';
+import { pairId, validateHandle } from './handle.ts';
 
 const fail = (e: unknown) => alert(e instanceof Error ? e.message : String(e));
 const vals = (e: FormEvent<HTMLFormElement>) => { e.preventDefault(); return Object.fromEntries(new FormData(e.currentTarget)) as Record<string, string>; };

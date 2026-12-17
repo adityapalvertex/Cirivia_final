@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import * as A from 'firebase/auth';
 import * as F from 'firebase/firestore';
 import { auth, db } from './firebase.ts';
-import { windows, DAY_START, DAY_END, type Grid } from '../../../packages/domain/src/availability.ts';
+import { windows, DAY_START, DAY_END, type Grid } from './availability.ts';
 
 const DAYS = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
 const HOURS = Array.from({ length: DAY_END - DAY_START }, (_, i) => DAY_START + i);
